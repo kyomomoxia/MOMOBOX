@@ -1,0 +1,38 @@
+name: Auto Check 5828
+
+on:
+  schedule:
+    # 每天北京时间 04:15 自动执行（与原任务错开 15 分钟防冲突）
+    - cron: '15 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 运行 5828 并发测活脚本
+        run: python update_5828.py
+
+      - name: 提交更新后的 5828_auto.json
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "MOMOBOX Bot"
+          git add 5828_auto.json
+          if git diff --staged --quiet; then
+            echo "5828_auto.json 无变化，跳过提交"
+          else
+            git commit -m "自动检测更新 5828_auto.json"
+            git pull --rebase
+            git push
+          fi
