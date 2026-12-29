@@ -74,22 +74,74 @@ def safe_encode_url(url):
     return urlunsplit((parts.scheme, parts.netloc, path, query, parts.fragment))
 
 
+def strip_json_comments(text):
+    """仅删除引号外的 // 和 /* */ 注释与尾逗号，绝不误伤规则里的 /* 字符"""
+    comment_pat = re.compile(r'("[^"\\]*(?:\\.[^"\\]*)*")|//[^\r\n]*|/\*.*?\*/', re.S)
+    text = comment_pat.sub(lambda m: m.group(1) if m.group(1) is not None else "", text)
+    comma_pat = re.compile(r'("[^"\\]*(?:\\.[^"\\]*)*")|,\s*([}\]])', re.S)
+    return comma_pat.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(2), text)
+
+
+def salvage_tvbox_json(text):
+    """上游文件局部语法损坏时的兜底提取器：逐条抢救有效站点"""
+    decoder = json.JSONDecoder(strict=False)
+    result = {"sites": [], "parses": [], "flags": [], "ijk": [], "rules": [], "ads": []}
+    m_spider = re.search(r'"spider"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"', text)
+    if m_spider:
+        try:
+            result["spider"] = json.loads(f'"{m_spider.group(1)}"')
+        except Exception:
+            result["spider"] = m_spider.group(1)
+
+    for field in ("sites", "parses", "flags", "ijk", "rules", "ads"):
+        m = re.search(rf'^\s*"{field}"\s*:\s*\[', text, re.M) or re.search(rf'"{field}"\s*:\s*\[', text)
+        if not m:
+            continue
+        pos = m.end()
+        n = len(text)
+        while pos < n:
+            while pos < n and text[pos] in " \t\r\n,":
+                pos += 1
+            if pos >= n or text[pos] == "]":
+                break
+            try:
+                obj, end_pos = decoder.raw_decode(text, pos)
+                if field != "sites" or (isinstance(obj, dict) and obj.get("key")):
+                    result[field].append(obj)
+                pos = end_pos
+            except Exception:
+                next_obj = text.find("{", pos + 1)
+                next_end = text.find("]", pos + 1)
+                if next_obj == -1 or (next_end != -1 and next_end < next_obj):
+                    break
+                pos = next_obj
+
+    if not result["sites"]:
+        raise ValueError("兜底提取未找到有效站点")
+    return result
+
+
 def fetch_json(url):
     req = urllib.request.Request(
         safe_encode_url(url),
         headers={"User-Agent": "okhttp/3.15"},
     )
     with urllib.request.urlopen(req, timeout=25, context=SSL_CTX) as resp:
-        raw = resp.read().decode("utf-8", errors="ignore")
+        raw = resp.read().decode("utf-8-sig", errors="ignore")
 
-    raw = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
-    clean_lines = [
-        line for line in raw.splitlines()
-        if not line.lstrip().startswith("//")
-    ]
-    cleaned = "\n".join(clean_lines)
-    cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
-    return json.loads(cleaned)
+    # 1. 优先直接按标准 JSON 解析，避免正则误伤
+    try:
+        return json.loads(raw, strict=False)
+    except json.JSONDecodeError:
+        pass
+
+    # 2. 安全去除引号外注释和尾逗号后再解析
+    cleaned = strip_json_comments(raw)
+    try:
+        return json.loads(cleaned, strict=False)
+    except json.JSONDecodeError as e:
+        print(f"[容错] 标准解析受阻({e})，启动逐条抢救模式...")
+        return salvage_tvbox_json(cleaned)
 
 
 def resolve_token(token, base_url):
@@ -118,8 +170,7 @@ def resolve_url(value, base_url):
             return json.dumps(fix_nested(parsed, base_url), ensure_ascii=False)
         except Exception:
             pass
-    if "$$$" in s:
-        return "$$$".join(resolve_token(part, base_url) for part in s.split("$$$"))
+    if "$$$" in s: return "$$$".join(resolve_token(part, base_url) for part in s.split("$$$"))
     return resolve_token(s, base_url)
 
 
@@ -142,133 +193,7 @@ def rewrite_github_for_cn(value):
         s = token.strip()
         parts = s.split(";", 1)
         pure = parts[0]
-        m = re.match(r"^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$", pure)
-        if not m:
-            return token
-        user, repo, branch, path = m.groups()
-        if pure.lower().endswith(".jar"):
-            new_url = f"https://gh-proxy.org/{pure}"
-        else:
-            new_url = f"https://cdn.jsdmirror.com/gh/{user}/{repo}@{branch}/{path}"
-        return f"{new_url};{parts[1]}" if len(parts) > 1 else new_url
-
-    if "$$$" in value:
-        return "$$$".join(convert_one(p) for p in value.split("$$$"))
-    return convert_one(value)
-
-
-def rewrite_nested_cn(obj):
-    if isinstance(obj, str):
-        s = obj.strip()
-        if s.startswith("{") and s.endswith("}"):
-            try:
-                return json.dumps(rewrite_nested_cn(json.loads(s)), ensure_ascii=False)
-            except Exception:
-                pass
-        return rewrite_github_for_cn(obj)
-    if isinstance(obj, dict):
-        return {k: rewrite_nested_cn(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [rewrite_nested_cn(v) for v in obj]
-    return obj
-
-
-def normalize_name(name):
-    return re.sub(r"[\W_]+", "", str(name)).lower()
-
-
-def has_keyword(site, keywords):
-    text = f"{site.get('name', '')} {site.get('key', '')} {site.get('jar', '')} {site.get('api', '')}".lower()
-    return any(kw.lower() in text for kw in keywords)
-
-
-def probe_url(url, strict=True):
-    pure = url.split(";", 1)[0].strip()
-    if not pure.startswith(("http://", "https://")):
-        return True
-
-    cache_key = (pure, strict)
-    with CACHE_LOCK:
-        if cache_key in URL_CACHE:
-            return URL_CACHE[cache_key]
-
-    ok = False
-    encoded = safe_encode_url(pure)
-    for method in ("HEAD", "GET"):
-        try:
-            headers = {"User-Agent": "okhttp/3.15"}
-            if method == "GET":
-                headers["Range"] = "bytes=0-128"
-            req = urllib.request.Request(encoded, headers=headers, method=method)
-            with urllib.request.urlopen(req, timeout=7, context=SSL_CTX) as resp:
-                ok = 200 <= resp.status < 400
-                break
-        except urllib.error.HTTPError as e:
-            if method == "HEAD" and e.code in (403, 405, 501):
-                continue
-            ok = (not strict) and (e.code in (401, 403))
-            break
-        except (urllib.error.URLError, socket.timeout, TimeoutError, Exception):
-            ok = False
-            break
-
-    with CACHE_LOCK:
-        URL_CACHE[cache_key] = ok
-    return ok
-
-
-def check_cms_api(api_url):
-    sep = "&" if "?" in api_url else "?"
-    test_url = safe_encode_url(f"{api_url}{sep}ac=list")
-    try:
-        req = urllib.request.Request(test_url, headers={"User-Agent": "okhttp/3.15"})
-        with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as resp:
-            if not (200 <= resp.status < 400):
-                return False
-            body = resp.read(4096).decode("utf-8", errors="ignore")
-            return any(k in body for k in ('"class"', '"list"', "<class", "<list", "vod_id"))
-    except Exception:
-        return False
-
-
-def extract_target_site_url(ext):
-    data = None
-    if isinstance(ext, dict):
-        data = ext
-    elif isinstance(ext, str) and ext.strip().startswith("{"):
-        try:
-            data = json.loads(ext)
-        except Exception:
-            return None
-    if isinstance(data, dict):
-        for k in ("主页url", "url", "site", "host", "api"):
-            v = data.get(k)
-            if isinstance(v, str) and v.startswith(("http://", "https://")):
-                return v
-    return None
-
-
-def verify_site(site):
-    s_type = site.get("type")
-    api = str(site.get("api", "")).strip()
-    jar = site.get("jar", "")
-    ext = site.get("ext", "")
-
-    if isinstance(jar, str) and jar.startswith(("http://", "https://")):
-        if not probe_url(jar, strict=True):
-            return False, "jar失效"
-
-    if s_type in (0, 1) and api.startswith(("http://", "https://")):
-        if not check_cms_api(api):
-            return False, "采集站失效"
-        return True, "采集站存活"
-
-    if api.startswith(("http://", "https://")):
-        if not probe_url(api, strict=True):
-            return False, "api脚本失效"
-
-    if isinstance(ext, str) and ext.startswith(("http://", "https://")):
-        first_url = ext.split("$$$", 1)[0]
+        m = re.match(r"^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$", pure) if not m: return token user, repo, branch, path = m.groups() if pure.lower().endswith(".jar"): new_url = f"https://gh-proxy.org/{pure}" else: new_url = f"https://cdn.jsdmirror.com/gh/{user}/{repo}@{branch}/{path}" return f"{new_url};{parts[1]}" if len(parts) > 1 else new_url      if "$$$" in value: return "$$$".join(convert_one(p) for p in value.split("$$$")) return convert_one(value)   def rewrite_nested_cn(obj): if isinstance(obj, str): s = obj.strip() if s.startswith("{") and s.endswith("}"): try: return json.dumps(rewrite_nested_cn(json.loads(s)), ensure_ascii=False) except Exception: pass return rewrite_github_for_cn(obj) if isinstance(obj, dict): return {k: rewrite_nested_cn(v) for k, v in obj.items()} if isinstance(obj, list): return [rewrite_nested_cn(v) for v in obj] return obj   def normalize_name(name): return re.sub(r"[\W_]+", "", str(name)).lower()   def has_keyword(site, keywords): text = f"{site.get('name', '')} {site.get('key', '')} {site.get('jar', '')} {site.get('api', '')}".lower() return any(kw.lower() in text for kw in keywords)   def probe_url(url, strict=True): pure = url.split(";", 1)[0].strip() if not pure.startswith(("http://", "https://")): return True      cache_key = (pure, strict) with CACHE_LOCK: if cache_key in URL_CACHE: return URL_CACHE[cache_key]      ok = False encoded = safe_encode_url(pure) for method in ("HEAD", "GET"): try: headers = {"User-Agent": "okhttp/3.15"} if method == "GET": headers["Range"] = "bytes=0-128" req = urllib.request.Request(encoded, headers=headers, method=method) with urllib.request.urlopen(req, timeout=7, context=SSL_CTX) as resp: ok = 200 <= resp.status < 400 break except urllib.error.HTTPError as e: if method == "HEAD" and e.code in (403, 405, 501): continue ok = (not strict) and (e.code in (401, 403)) break except (urllib.error.URLError, socket.timeout, TimeoutError, Exception): ok = False break      with CACHE_LOCK: URL_CACHE[cache_key] = ok return ok   def check_cms_api(api_url): sep = "&" if "?" in api_url else "?" test_url = safe_encode_url(f"{api_url}{sep}ac=list") try: req = urllib.request.Request(test_url, headers={"User-Agent": "okhttp/3.15"}) with urllib.request.urlopen(req, timeout=8, context=SSL_CTX) as resp: if not (200 <= resp.status < 400): return False body = resp.read(4096).decode("utf-8", errors="ignore") return any(k in body for k in ('"class"', '"list"', "<class", "<list", "vod_id")) except Exception: return False   def extract_target_site_url(ext): data = None if isinstance(ext, dict): data = ext elif isinstance(ext, str) and ext.strip().startswith("{"): try: data = json.loads(ext) except Exception: return None if isinstance(data, dict): for k in ("主页url", "url", "site", "host", "api"): v = data.get(k) if isinstance(v, str) and v.startswith(("http://", "https://")): return v return None   def verify_site(site): s_type = site.get("type") api = str(site.get("api", "")).strip() jar = site.get("jar", "") ext = site.get("ext", "")      if isinstance(jar, str) and jar.startswith(("http://", "https://")): if not probe_url(jar, strict=True): return False, "jar失效"      if s_type in (0, 1) and api.startswith(("http://", "https://")): if not check_cms_api(api): return False, "采集站失效" return True, "采集站存活"      if api.startswith(("http://", "https://")): if not probe_url(api, strict=True): return False, "api脚本失效"      if isinstance(ext, str) and ext.startswith(("http://", "https://")): first_url = ext.split("$$$", 1)[0]
         if first_url.lower().endswith(FILE_EXTS):
             if not probe_url(first_url, strict=True):
                 return False, "规则文件失效"
@@ -378,53 +303,4 @@ def main():
             seen_names.add(norm_name)
         candidates.append(site)
 
-    print(f"[初筛完成] 进入并发检测: {len(candidates)} 个 | 过滤广告/非直连: {skipped_filter} | 去重: {skipped_dup}")
-
-    # 16 线程并发探活，并保持原始站点顺序稳定
-    passed_sites = []
-    fail_stats = {}
-
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        results = list(pool.map(verify_site, candidates))
-
-    for site, (ok, reason) in zip(candidates, results):
-        if ok:
-            if "jar" in site:
-                site["jar"] = rewrite_github_for_cn(site["jar"])
-            if "api" in site:
-                site["api"] = rewrite_github_for_cn(site["api"])
-            if "ext" in site:
-                site["ext"] = rewrite_nested_cn(site["ext"])
-            passed_sites.append(site)
-        else:
-            fail_stats[reason] = fail_stats.get(reason, 0) + 1
-
-    if MAX_SITES > 0:
-        passed_sites = passed_sites[:MAX_SITES]
-
-    merged_sites.extend(passed_sites)
-
-    beijing_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
-    output = {
-        "spider": MY_SPIDER,
-        "wallpaper": MY_WALLPAPER,
-        "logo": MY_LOGO,
-        "warningText": f"5828自动检测线 ({beijing_time})\n接口请勿传播",
-        "lives": MY_LIVES,
-        "sites": merged_sites,
-        "parses": parses,
-        "flags": flags,
-        "ijk": ijk,
-        "rules": rules,
-        "ads": ads,
-    }
-
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(output, f, ensure_ascii=False, indent=2)
-
-    print(f"[淘汰明细] {fail_stats}")
-    print(f"[完成] 已写入 {OUTPUT_FILE}，共 {len(merged_sites)} 个存活站点（底座 {base_count} + 5828存活 {len(passed_sites)}）")
-
-
-if __name__ == "__main__":
-    main()
+    print(f"[初筛完成] 进入并发检测: {len(
