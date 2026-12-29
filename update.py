@@ -1,6 +1,7 @@
 import json
 import re
 import urllib.request
+from urllib.parse import urljoin
 from datetime import datetime, timezone, timedelta
 
 # 1. 上游源列表（后续可随时增删）
@@ -53,6 +54,29 @@ def fetch_json(url):
     return json.loads("\n".join(clean_lines))
 
 
+def resolve_url(value, base_url):
+    """将 ./ 或 ../ 开头的相对路径补全为完整网址，保留 ;md5; 等后缀"""
+    if not isinstance(value, str):
+        return value
+    s = value.strip()
+    if s.startswith("./") or s.startswith("../"):
+        parts = s.split(";", 1)
+        full_url = urljoin(base_url, parts[0])
+        return f"{full_url};{parts[1]}" if len(parts) > 1 else full_url
+    return value
+
+
+def fix_nested(obj, base_url):
+    """递归修复 ext 里的相对路径（兼容字符串、字典、列表）"""
+    if isinstance(obj, str):
+        return resolve_url(obj, base_url)
+    if isinstance(obj, dict):
+        return {k: fix_nested(v, base_url) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [fix_nested(v, base_url) for v in obj]
+    return obj
+
+
 def is_ad_site(site):
     name = str(site.get("name", ""))
     key = str(site.get("key", ""))
@@ -79,9 +103,9 @@ def main():
             print(f"[跳过] 拉取 {tag} 失败: {e}")
             continue
 
-        upstream_spider = data.get("spider", "")
+        # 补全上游顶层 spider 的相对路径
+        upstream_spider = resolve_url(data.get("spider", ""), url)
 
-        # 复用首个成功源的解析与播放器基础配置
         if not parses and data.get("parses"):
             parses = data["parses"]
         if not flags and data.get("flags"):
@@ -104,7 +128,15 @@ def main():
                 continue
             seen_keys.add(key)
 
-            # 关键：给依赖爬虫包的站点单独挂上原上游的 jar，不污染顶层主包
+            # 补全站点自身的 jar / api / ext 相对路径
+            if "jar" in site:
+                site["jar"] = resolve_url(site["jar"], url)
+            if "api" in site:
+                site["api"] = resolve_url(site["api"], url)
+            if "ext" in site:
+                site["ext"] = fix_nested(site["ext"], url)
+
+            # 未单独写 jar 的爬虫站点，挂载补全后的上游 jar
             if site.get("type") == 3 and not site.get("jar") and upstream_spider:
                 site["jar"] = upstream_spider
 
