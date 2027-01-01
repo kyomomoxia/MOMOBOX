@@ -2,7 +2,7 @@
   "spider": "https://cdn.jsdmirror.com/gh/kyomomoxia/626@main/res_1229.txt;md5;182f3ff054e1a255420840f83b553fe4",
   "wallpaper": "https://t.alcy.cc/fj",
   "logo": "http://img.alicdn.com/bao/uploaded/i2/O1CN01o1cUjZ1h03ZzqqW2W_!!2-mytaobao.png",
-  "warningText": "5828自动检测线 (2026-12-31 09:05)\n接口请勿传播",
+  "warningText": "5828自动检测线 (2027-01-01 09:26)\n接口请勿传播",
   "lives": [
     {
       "name": "精选直播",
@@ -3047,41 +3047,6 @@
       "url": "https://www.playm3u8.cn/jiexi.php?url="
     },
     {
-      "name": "巧技二",
-      "type": 1,
-      "url": "http://pan.qiaoji8.com/tvbox/gouzi.php?url=",
-      "ext": {
-        "flag": [
-          "qq",
-          "腾讯",
-          "qiyi",
-          "爱奇艺",
-          "奇艺",
-          "youku",
-          "优酷",
-          "sohu",
-          "搜狐",
-          "letv",
-          "乐视",
-          "mgtv",
-          "芒果",
-          "tnmb",
-          "seven",
-          "bilibili",
-          "1905",
-          "NetFilx"
-        ],
-        "header": {
-          "User-Agent": "okhttp/4.9.1"
-        }
-      }
-    },
-    {
-      "name": "影视",
-      "type": 3,
-      "url": "影视"
-    },
-    {
       "name": "西瓜",
       "type": 1,
       "url": "https://onepage.czl.net/xg/?url="
@@ -3090,6 +3055,11 @@
       "name": "Dplayer",
       "type": 1,
       "url": "https://onepage.czl.net/dplayer/?url="
+    },
+    {
+      "name": "春风",
+      "type": 1,
+      "url": "https://jx.xyflv.cc/?url="
     },
     {
       "name": "全能[①]",
@@ -3653,9 +3623,39 @@
       "url": "https://jx.52ruo.cc/json/?id=6&url="
     },
     {
-      "name": "souav",
+      "name": "巧技二",
       "type": 1,
-      "url": "https://jiexi.souavzyw.top/m3u8/?url="
+      "url": "http://pan.qiaoji8.com/tvbox/gouzi.php?url=",
+      "ext": {
+        "flag": [
+          "qq",
+          "腾讯",
+          "qiyi",
+          "爱奇艺",
+          "奇艺",
+          "youku",
+          "优酷",
+          "sohu",
+          "搜狐",
+          "letv",
+          "乐视",
+          "mgtv",
+          "芒果",
+          "tnmb",
+          "seven",
+          "bilibili",
+          "1905",
+          "NetFilx"
+        ],
+        "header": {
+          "User-Agent": "okhttp/4.9.1"
+        }
+      }
+    },
+    {
+      "name": "影视",
+      "type": 3,
+      "url": "影视"
     },
     {
       "name": "789解析1",
@@ -3676,6 +3676,11 @@
       "name": "解析7",
       "type": 0,
       "url": "http://rihou.cc:88/demo.php?url="
+    },
+    {
+      "name": "souav",
+      "type": 1,
+      "url": "https://jiexi.souavzyw.top/m3u8/?url="
     },
     {
       "name": "HG独家解析2",
